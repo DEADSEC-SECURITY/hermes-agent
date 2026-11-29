@@ -576,7 +576,7 @@ export default function WebhooksPage() {
 
         <p className="text-xs text-muted-foreground -mt-1">
           Subscription changes hot-reload once the webhook receiver is running.
-          Disabled subscriptions reject incoming events.
+          Disabled subscriptions reject incoming events. Routes from gateway configuration are read-only here.
         </p>
 
         {subscriptions.length === 0 && (
@@ -608,6 +608,7 @@ export default function WebhooksPage() {
                       Cron · {sub.cron_job}
                     </Link>
                   ) : <Badge tone="secondary">{sub.deliver_only ? "Deliver only" : "Agent"}</Badge>}
+                  {sub.source === "gateway" && <Badge tone="outline">Gateway config</Badge>}
                   {!sub.enabled && <Badge tone="warning">disabled</Badge>}
                 </div>
 
@@ -637,6 +638,7 @@ export default function WebhooksPage() {
                 </div>
               </div>
 
+              {sub.source !== "gateway" && (
               <div className="flex items-center gap-1 shrink-0">
                 <Button
                   ghost
@@ -658,6 +660,7 @@ export default function WebhooksPage() {
                   <Trash2 />
                 </Button>
               </div>
+              )}
             </CardContent>
           </Card>
         ))}

@@ -8,6 +8,7 @@ export interface WebhookRoute {
   deliver_only: boolean;
   workflow?: string | null;
   cron_job?: string | null;
+  source?: "gateway" | "subscription";
   prompt: string;
   skills: string[];
   created_at: string | null;

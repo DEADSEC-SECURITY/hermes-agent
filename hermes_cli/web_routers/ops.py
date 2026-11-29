@@ -163,13 +163,19 @@ async def list_webhooks(profile: Optional[str] = None):
     def _run():
         import hermes_cli.webhook as wh
 
+        from gateway.config import Platform, load_gateway_config
+
         base_url = wh._get_webhook_base_url()
+        platform = load_gateway_config().platforms.get(Platform.WEBHOOK)
+        configured = (platform.extra.get("routes") or {}) if platform is not None else {}
+        static = {key: value for key, value in configured.items() if isinstance(value, dict)}
+        subscriptions = {**wh._load_subscriptions(), **static}
         return {
             "enabled": wh._is_webhook_enabled(),
             "base_url": base_url,
             "subscriptions": [
-                _webhook_route_summary(name, route, base_url)
-                for name, route in wh._load_subscriptions().items()
+                {**_webhook_route_summary(name, route, base_url), "source": "gateway" if name in static else "subscription"}
+                for name, route in subscriptions.items()
             ],
         }
 
