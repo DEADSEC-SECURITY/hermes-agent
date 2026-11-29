@@ -74,7 +74,7 @@ Auto-tracks and removes ephemeral files created during sessions — test scripts
 | Hook | Behaviour |
 |---|---|
 | `post_tool_call` | When `write_file` / `terminal` / `patch` creates a file matching `test_*`, `tmp_*`, or `*.test.*` inside `HERMES_HOME` or `/tmp/hermes-*`, track it silently as `test` / `temp` / `cron-output`. | <!-- no-tmp: ok — documents the plugin's scope guard -->
-| `on_session_end` | If any test files were auto-tracked during the turn, run the safe `quick` cleanup and log a one-line summary. Stays silent otherwise. |
+| `on_session_end` | Check the dedicated crash-dump directory on Linux. If any test files were auto-tracked during the turn, also run the rest of `quick` cleanup. |
 
 **Deletion rules:**
 
@@ -83,10 +83,17 @@ Auto-tracks and removes ephemeral files created during sessions — test scripts
 | `test` | every session end | Never |
 | `temp` | >7 days since tracked | Never |
 | `cron-output` | >14 days since tracked | Never |
+| Linux core dumps in `crash-dumps/` | >7 days since last modified | Never (dedicated directory is opt-in) |
 | empty dirs under HERMES_HOME | always | Never |
 | `research` | >30 days, beyond 10 newest | Always (deep only) |
 | `chrome-profile` | >14 days since tracked | Always (deep only) |
-| files >500 MB | never auto | Always (deep only) |
+| other files >500 MB | never auto | Always (deep only) |
+
+On Linux, create a private `$HERMES_HOME/crash-dumps` directory and place dumps
+you want to expire there. The plugin checks the ELF header of regular,
+single-link `core` or `core.<PID>` files directly in this directory. Use
+`/disk-cleanup dry-run` to preview the candidates and `/disk-cleanup quick` to
+remove them immediately. The plugin leaves the kernel's dump policy alone.
 
 **Slash command** — `/disk-cleanup` available in both CLI and gateway sessions:
 

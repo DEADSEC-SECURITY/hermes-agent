@@ -1,7 +1,8 @@
 """disk-cleanup plugin — auto-cleanup of ephemeral Hermes session files.
 
 ``pre_tool_call`` + ``post_tool_call`` silently track test/temp paths CREATED by write_file/patch/terminal;
-``on_session_end`` runs :func:`disk_cleanup.quick` when any test file was tracked this turn;
+``on_session_end`` checks the dedicated crash-dump directory and runs
+:func:`disk_cleanup.quick` when any test file was tracked this turn;
 ``/disk-cleanup`` exposes status / dry-run / quick / deep / track / forget.
 """
 
@@ -123,15 +124,13 @@ def _on_post_tool_call(tool_name: str = "", args: Optional[dict[str, Any]] = Non
 
 def _on_session_end(
     session_id: str = "", completed: bool = True, interrupted: bool = False, **_: Any) -> None:
-    """Run quick cleanup if any test files were tracked during this turn."""
+    """Clean the dump directory, plus tracked files if this turn created scratch tests."""
     # Drain the session bucket plus every task-scoped bucket (subagents record into their own).
     with _lock:
         had_tracks = bool(_recent_test_tracks.pop(session_id or "default", None) or _recent_test_tracks)
         _recent_test_tracks.clear()
-    if not had_tracks:
-        return
     try:
-        summary = dg.quick()
+        summary = dg.quick() if had_tracks else dg.cleanup_crash_dumps()
     except Exception as exc:
         logger.debug("disk-cleanup quick cleanup failed: %s", exc)
         return
