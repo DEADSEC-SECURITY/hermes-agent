@@ -1,8 +1,9 @@
 """disk_cleanup — ephemeral file cleanup library behind the disk-cleanup plugin.
 
 Rules: test files delete at task end (age >= 0); temp after 7 days; cron-output
-after 14 days; empty dirs under HERMES_HOME always. Prompt-only: research
-(keep 10 newest, > 30 days), chrome-profile > 14 days, any file > 500 MB.
+after 14 days; dedicated Linux crash dumps after 7 days; empty dirs under
+HERMES_HOME always. Prompt-only: research (keep 10 newest, > 30 days),
+chrome-profile > 14 days, other files > 500 MB.
 Scope: strictly HERMES_HOME and /tmp/hermes-*; never ~/.hermes/logs/ or system dirs.
 """
 
@@ -12,8 +13,12 @@ import contextlib
 import functools
 import json
 import logging
+import os
+import re
 import shutil
-from datetime import datetime, timezone, UTC
+import stat
+import sys
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -22,6 +27,8 @@ from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 logger = logging.getLogger(__name__)
 
 _LARGE_FILE_BYTES = 500 * 1024 * 1024
+_CRASH_DUMP_DIR = "crash-dumps"
+_CORE_NAME = re.compile(r"core(?:\.[0-9]+)?")
 
 
 def _state_file(name: str) -> Path:
@@ -105,7 +112,7 @@ ALLOWED_CATEGORIES = {
 # Top-level HERMES_HOME dirs whose empty subdirs are never swept (last row: user project trees).
 _EMPTY_DIR_PROTECTED_TOP_LEVEL = frozenset({
     "logs", "memories", "sessions", "cron", "cronjobs",
-    "cache", "skills", "plugins", "disk-cleanup", "optional-skills",
+    "cache", "skills", "plugins", "disk-cleanup", "optional-skills", _CRASH_DUMP_DIR,
     "hermes-agent", "backups", "profiles", ".worktrees",
     "patches", "projects", "skins", "themes", "contributors",
     # Per-profile user trees bootstrapped by ``profiles.py::_PROFILE_DIRS`` (#112859).
@@ -121,7 +128,7 @@ _EMPTY_DIR_SWEEP_PRUNE_DIRS = frozenset({
 _NEVER_TRACK_TOP_LEVEL = frozenset({
     "disk-cleanup", "logs", "memories", "sessions", "config.yaml",
     "skills", "plugins", ".env", "USER.md", "MEMORY.md", "SOUL.md",
-    "auth.json", "hermes-agent",
+    "auth.json", "hermes-agent", _CRASH_DUMP_DIR,
     # User-authored project trees — never sweep empty directories inside these (#75403).
     # User-authored and project trees — never auto-delete files inside these just because they happen to be
     # named test_* or tmp_* (#75403, also #32164, #37721). ``workspace``, ``plans`` and ``home`` are the
@@ -254,9 +261,79 @@ def _delete_item(item: dict) -> Optional[str]:
 _STALE_SKIP_NOTE = {"cron-output": "", "test": " — under protected tree"}
 
 
+def _core_header(header: bytes) -> bool:
+    return (
+        len(header) == 18 and header[:4] == b"\x7fELF"
+        and (header[5:6], header[16:18]) in ((b"\x01", b"\x04\x00"), (b"\x02", b"\x00\x04"))
+    )
+
+
+def _crash_dumps(*, delete: bool) -> tuple[list[dict], list[str]]:
+    """Preview or remove old Linux core files in the opt-in dump directory."""
+    items, errors = [], []
+    if sys.platform != "linux":
+        return items, errors
+
+    directory = get_hermes_home() / _CRASH_DUMP_DIR
+    cutoff = (datetime.now(UTC) - timedelta(days=7)).timestamp()
+    try:
+        directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        # Most profiles do not have this directory. Never follow a replacement symlink.
+        return items, errors
+    try:
+        with os.scandir(directory_fd) as entries:
+            for entry in entries:
+                if not _CORE_NAME.fullmatch(entry.name):
+                    continue
+                path = directory / entry.name
+                try:
+                    before = entry.stat(follow_symlinks=False)
+                    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_mtime >= cutoff:
+                        continue
+                    fd = os.open(entry.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory_fd)
+                    try:
+                        opened = os.fstat(fd)
+                        # Reading may change atime. Check identity and ctime to catch replacement or writes.
+                        identity = (before.st_dev, before.st_ino, before.st_ctime_ns)
+                        if (opened.st_dev, opened.st_ino, opened.st_ctime_ns) != identity:
+                            continue
+                        if not _core_header(os.read(fd, 18)):
+                            continue
+                        current = os.stat(entry.name, dir_fd=directory_fd, follow_symlinks=False)
+                        if (current.st_dev, current.st_ino, current.st_ctime_ns) != identity:
+                            continue
+                        if delete:
+                            os.unlink(entry.name, dir_fd=directory_fd)
+                    finally:
+                        os.close(fd)
+                except FileNotFoundError:
+                    continue  # A concurrent cleanup already removed it.
+                except OSError as exc:
+                    if delete:
+                        _log(f"ERROR cleaning crash dump {path}: {exc}")
+                        errors.append(f"{path}: {exc}")
+                    continue
+                # Core dumps may be sparse. Report the space that was actually allocated.
+                size = before.st_blocks * 512
+                items.append({"path": str(path), "category": "crash-dump", "size": size})
+                if delete:
+                    _log(f"DELETED: {path} (crash-dump, {fmt_size(size)})")
+    finally:
+        os.close(directory_fd)
+    return items, errors
+
+
+def cleanup_crash_dumps() -> dict[str, Any]:
+    """Clean the dedicated directory without running the general profile sweep."""
+    items, errors = _crash_dumps(delete=True)
+    return {"deleted": len(items), "empty_dirs": 0, "freed": sum(item["size"] for item in items), "errors": errors}
+
+
 def dry_run() -> tuple[list[dict], list[dict]]:
     """Return (auto_delete_list, needs_prompt_list) without touching files."""
-    auto, prompt = [], []
+    auto, _ = _crash_dumps(delete=False)
+    prompt = []
     for item, p, age in _live_items(load_tracked(), datetime.now(UTC)):
         cat = item["category"]
         # Stale cron-output entries and protected dirs are skipped by quick(); omit them here too.
@@ -271,9 +348,10 @@ def dry_run() -> tuple[list[dict], list[dict]]:
 
 def quick() -> dict[str, Any]:
     """Safe deterministic cleanup — no prompts. Returns ``{deleted, empty_dirs, freed, errors}``."""
-    deleted = freed = 0
+    dumps = cleanup_crash_dumps()
+    deleted, freed = dumps["deleted"], dumps["freed"]
     new_tracked: list[dict] = []
-    errors: list[str] = []
+    errors = dumps["errors"]
     for item, p, age in _live_items(load_tracked(), datetime.now(UTC), log_stale=True):
         cat = item["category"]
         if cat in _STALE_SKIP_NOTE and (re_cat := guess_category(p)) != cat:

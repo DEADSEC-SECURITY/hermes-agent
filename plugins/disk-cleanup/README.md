@@ -16,7 +16,7 @@ never needs to remember to call a tool.
 |---|---|
 | `pre_tool_call` | Snapshot which paths named in the call's arguments do not exist yet, keyed by the owning task/session plus `tool_call_id` (the id alone is not unique: llama.cpp reuses one constant id). |
 | `post_tool_call` | When `write_file` / `terminal` / `patch` creates a file matching `test_*`, `tmp_*`, or `*.test.*` inside `HERMES_HOME` — a path named in the call that did not exist before it — track it silently as `test` / `temp` / `cron-output`. Existing files the call edits, runs or lists are never tracked, and neither is any path the call's own snapshot did not cover (e.g. one another plugin's `modify` hook swapped in). Calls without a `tool_call_id` (execute_code RPC) are not tracked. |
-| `on_session_end` | If any test files were auto-tracked during this turn, run `quick` cleanup (no prompts). |
+| `on_session_end` | Check the dedicated crash-dump directory on Linux. If any test files were auto-tracked during this turn, also run the rest of `quick` cleanup. |
 
 Deletion rules (same as the original PR):
 
@@ -25,10 +25,21 @@ Deletion rules (same as the original PR):
 | `test` | every session end | Never |
 | `temp` | >7 days since tracked | Never |
 | `cron-output` | >14 days since tracked | Never |
+| Linux core dumps in `crash-dumps/` | >7 days since last modified | Never (dedicated directory is opt-in) |
 | empty dirs under HERMES_HOME | always | Never |
 | `research` | >30 days, beyond 10 newest | Always (deep only) |
 | `chrome-profile` | >14 days since tracked | Always (deep only) |
-| files >500 MB | never auto | Always (deep only) |
+| other files >500 MB | never auto | Always (deep only) |
+
+## Linux core dumps
+
+To opt in, create a private directory at `$HERMES_HOME/crash-dumps` and place
+crash dumps you want to expire there. The plugin only considers regular,
+single-link `core` or `core.<PID>` files directly in this directory and
+checks the ELF core header before deletion. `/disk-cleanup dry-run` lists
+eligible dumps without deleting them. `/disk-cleanup quick` deletes them
+without waiting for a session to end. Keep dumps you want for debugging
+elsewhere. Hermes leaves the kernel's dump location and size limits alone.
 
 ## Slash command
 

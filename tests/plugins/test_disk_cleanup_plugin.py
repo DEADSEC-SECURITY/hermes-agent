@@ -265,6 +265,64 @@ class TestProfileUserTreesNeverCleaned:
         assert not sweepable.exists(), "unprotected empty dirs are still swept"
 
 
+@pytest.mark.platforms("linux")
+class TestCrashDumpCleanup:
+    @staticmethod
+    def _old_core(path):
+        # Little-endian ELF with e_type=ET_CORE. The cleanup only reads the header.
+        path.write_bytes(b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x04\x00")
+        old = (datetime.now(UTC) - timedelta(days=8)).timestamp()
+        os.utime(path, (old, old))
+
+    def test_quick_previews_and_removes_only_old_core_files_from_dump_dir(self, _isolate_env):
+        dg = _load_lib()
+        dumps = _isolate_env / "crash-dumps"
+        dumps.mkdir()
+        old = dumps / "core.123"
+        self._old_core(old)
+        fresh = dumps / "core.124"
+        fresh.write_bytes(old.read_bytes())
+        lookalike = dumps / "core.125"
+        lookalike.write_text("project notes")
+        os.utime(lookalike, ns=(old.stat().st_atime_ns, old.stat().st_mtime_ns))
+        workspace = _isolate_env / "workspace"
+        workspace.mkdir()
+        project_file = workspace / "core.126"
+        self._old_core(project_file)
+        symlink = dumps / "core.127"
+        symlink.symlink_to(project_file)
+        hardlink = dumps / "core.128"
+        hardlink.hardlink_to(project_file)
+
+        auto, _ = dg.dry_run()
+        assert [item["path"] for item in auto] == [str(old)]
+        assert old.exists()
+        assert dg.quick()["deleted"] == 1
+        assert not old.exists()
+        assert all(path.exists() for path in (fresh, lookalike, project_file, symlink, hardlink))
+
+    def test_session_end_cleans_dedicated_dir_even_without_tracked_files(self, _isolate_env):
+        plugin = _load_plugin_init()
+        workspace = _isolate_env / "workspace"
+        workspace.mkdir()
+        outside = workspace / "core"
+        self._old_core(outside)
+        dumps = _isolate_env / "crash-dumps"
+        dumps.symlink_to(workspace, target_is_directory=True)
+
+        plugin._on_session_end(session_id="core-cleanup")
+        assert outside.exists()
+        dumps.unlink()
+        dumps.mkdir()
+        old = dumps / "core"
+        self._old_core(old)
+
+        plugin._on_session_end(session_id="core-cleanup")
+        assert not old.exists()
+        assert outside.exists()
+        assert dumps.is_dir()
+
+
 class TestProtectedDirsNeverRmtreed:
     """A tracked DIRECTORY under a protected top level (``cache/`` holds terminal snapshots)
     must never be rmtree'd by the tracked-item path, only by-file aging; ``kanban/`` is never
