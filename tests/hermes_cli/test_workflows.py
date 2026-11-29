@@ -1,0 +1,334 @@
+"""Exercise saved graph runs and profile-scoped entry points."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import pytest
+from starlette.testclient import TestClient
+
+from hermes_cli.workflows.graph import parse
+from hermes_cli.workflows.runner import advance, recover, start
+from hermes_cli.workflows.store import Conflict, Store
+from hermes_constants import get_hermes_home
+from hermes_platform.resolver import locate_command
+
+
+def step(key, kind, **config):
+    return {"id": key, "kind": kind, "config": config}
+
+
+def edge(source, target, port="out"):
+    return {"source": source, "target": target, "sourceHandle": port}
+
+
+def document(steps, edges):
+    return {"id": "workflow", "name": "Workflow", "scenario": {
+        "version": 1, "steps": [step("trigger", "trigger"), *steps], "edges": edges}}
+
+
+def wait_for(store, run_id, predicate, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        run = store.read(run_id)
+        if predicate(run):
+            return run
+        time.sleep(0.05)
+    pytest.fail(f"Run never reached the expected state: {store.read(run_id)}")
+
+
+@pytest.mark.parametrize("inline", [False, True], ids=["file", "editor"])
+@pytest.mark.parametrize("suffix,body", [
+    ("py", "import json,sys\nprint(json.dumps({'type': json.load(sys.stdin)['payload']['type'].lower()}))\n"),
+    ("cjs", "const data = JSON.parse(require('node:fs').readFileSync(0,'utf8'));\n"
+            "console.log(JSON.stringify({type:data.payload.type.toLowerCase()}));\n"),
+])
+def test_script_switch_join_and_approval_checkpoint(tmp_path, monkeypatch, suffix, body, inline):
+    if suffix == "cjs" and not locate_command("node").found:
+        pytest.skip("JavaScript execution requires Node.js")
+    store = Store(tmp_path)
+    scripts = store.root / "scripts"
+    if inline:
+        config = {"language": "python" if suffix == "py" else "javascript", "source": body}
+    else:
+        scripts.mkdir(parents=True)
+        (scripts / f"normalize.{suffix}").write_text(body, encoding="utf-8")
+        config = {"file": f"normalize.{suffix}"}
+    approvals = [step("review", "approval", message="Confirm deployment?"),
+                 step("wrong", "approval", message="Wrong branch"),
+                 step("join", "agent", profile="career", prompt="Summarize inputs")]
+    calls = []
+
+    def agent(home, config, data, identity, cancelled, checkpoint):
+        calls.append((home, config["profile"], config["prompt"], data))
+        checkpoint(session_id="sample-session", profile="career")
+        return {"result": "ok"}
+
+    monkeypatch.setattr("hermes_cli.workflows.steps.agent", agent)
+    check = {"id": "career", "path": "inputs.normalize.type", "op": "eq", "value": "career"}
+    store.save(document(
+        [step("normalize", "script", **config), step("choose", "switch", cases=[check]), *approvals],
+        [edge("trigger", "normalize"), edge("normalize", "choose"), edge("choose", "review", "career"),
+         edge("choose", "wrong", "default"), edge("review", "join", "approved"), edge("wrong", "join", "approved")],
+    ))
+    run, _created = store.admit("workflow", {"type": "CAREER"}, "manual")
+    run_id = run["id"]
+    advance(tmp_path, run_id)
+    waiting = Store(tmp_path).read(run_id)
+    assert waiting["status"] == "waiting" and not calls
+    assert waiting["nodes"]["wrong"]["status"] == "skipped"
+    assert waiting["nodes"]["normalize"]["output"] == {"type": "career"}
+    assert not list(scripts.glob(".workflow-*"))
+
+    # Subsequent edits and a new process never change which graph this run will continue.
+    store.save(document([], []))
+    store.request(run_id, "approve", "review")
+    with pytest.raises(Conflict, match="no longer"):
+        store.request(run_id, "reject", "review")
+    advance(tmp_path, run_id)
+    final = store.read(run_id)
+    assert final["status"] == "completed"
+    assert final["nodes"]["join"]["session_id"] == "sample-session"
+    assert [(home, profile, prompt) for home, profile, prompt, _ in calls] == [(tmp_path, "career", "Summarize inputs")]
+    assert calls[0][-1]["outputs"]["normalize"] == {"type": "career"}
+
+
+@pytest.mark.parametrize("action,outcome", [("cancel", "cancelled"), ("kill", "interrupted")])
+def test_active_process_has_one_owner(tmp_path, action, outcome):
+    store = Store(tmp_path)
+    directory = store.root / "scripts"
+    directory.mkdir(parents=True)
+    (directory / "write.py").write_text(
+        "from pathlib import Path\nimport time\n"
+        "with Path('calls').open('a') as log: log.write('start\\n')\n"
+        "time.sleep(8)\nprint('{}')\n", encoding="utf-8")
+    store.save(document([step("work", "script", file="write.py")], [edge("trigger", "work")]))
+    run, _ = store.admit("workflow", {}, "manual")
+    repo = Path(__file__).resolve().parents[2]
+    child = subprocess.Popen([sys.executable, "-c",
+                              "from pathlib import Path; import sys\n"
+                              "from hermes_cli.workflows.runner import advance\n"
+                              "advance(Path(sys.argv[1]), sys.argv[2])",
+                              str(tmp_path), run["id"]], cwd=repo)
+    try:
+        wait_for(store, run["id"], lambda _: (directory / "calls").exists())
+        advance(tmp_path, run["id"])
+        assert store.read(run["id"])["nodes"]["work"]["status"] == "running"
+        if action == "kill":
+            child.kill()
+            child.wait(timeout=5)
+            advance(tmp_path, run["id"])
+        else:
+            store.request(run["id"], action)
+            child.wait(timeout=5)
+        assert store.read(run["id"])["status"] == outcome
+        assert (directory / "calls").read_text().splitlines() == ["start"]
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+
+
+def test_dashboard_save_run_schedule_and_owner_scope(tmp_path):
+    from hermes_cli import web_server
+    from cron.scheduler import run_job
+
+    client = TestClient(web_server.app)
+    assert client.get("/api/workflows").status_code == 401
+    client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+    name = get_hermes_home()
+    default = Store(name)
+    graph = document([step("wait", "wait", seconds=1)], [edge("trigger", "wait")])
+    saved = client.put("/api/workflows", json=graph)
+    assert saved.status_code == 200, saved.text
+    assert client.get("/api/workflows?profile=does-not-exist").status_code == 404
+    submitted = client.post("/api/workflows/workflow/runs", json={"payload": {"manual": True}})
+    assert submitted.status_code == 202, submitted.text
+    run_id = submitted.json()["id"]
+    wait_for(default, run_id, lambda run: run["status"] == "waiting")
+    paused = client.post(f"/api/workflows/runs/{run_id}/control", json={"action": "pause"})
+    assert paused.json()["status"] == "paused"
+    resumed = client.post(f"/api/workflows/runs/{run_id}/control", json={"action": "resume"})
+    assert resumed.status_code == 200
+    wait_for(default, run_id, lambda run: run["wake"] is not None and run["wake"] <= time.time())
+    recover()
+    wait_for(default, run_id, lambda run: run["status"] == "completed")
+    assert client.get(f"/api/workflows/runs/{run_id}").json()["payload"] == {"manual": True}
+
+    scheduled = client.post("/api/workflows/workflow/schedule", json={"schedule": "0 9 * * *"})
+    assert scheduled.status_code == 201, scheduled.text
+    job = scheduled.json()
+    assert job["no_agent"] is True
+    ok, _, out, error = run_job(job)
+    assert ok, error
+    queued = default.read(json.loads(out)["run_id"])
+    assert queued["source"] == "schedule"
+    assert queued["status"] == "queued"
+
+
+def test_graph_rejects_disconnected_cycle_and_invalid_port():
+    items = [step("one", "wait", seconds=1), step("two", "wait", seconds=1)]
+    with pytest.raises(ValueError, match="acyclic"):
+        parse(document(items, [edge("one", "two"), edge("two", "one")]))
+    with pytest.raises(ValueError, match="Invalid or duplicate connection"):
+        parse(document(items, [edge("trigger", "one", "typo")]))
+
+
+def test_graph_accepts_nodes_above_and_left_of_the_origin():
+    graph = document([], [])
+    trigger = graph["scenario"]["steps"][0]
+    trigger["position"] = {"x": -240, "y": -80}
+    assert parse(graph).steps["trigger"]["position"] == {"x": -240, "y": -80}
+    trigger["position"]["x"] = -10001
+    with pytest.raises(ValueError, match="Invalid position"):
+        parse(graph)
+
+
+def test_script_editor_requires_host_access_and_imports_only_saved_references(monkeypatch):
+    from hermes_cli import web_server
+
+    client = TestClient(web_server.app, base_url="http://127.0.0.1")
+    client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+    store = Store(get_hermes_home())
+    scripts = store.root / "scripts"
+    scripts.mkdir(parents=True)
+    original = scripts / "normalize.py"
+    original.write_text("print('null')\n", encoding="utf-8")
+    connections = [edge("trigger", "normalize")]
+    legacy = document([step("normalize", "script", file="normalize.py")], connections)
+    inline = document([step("normalize", "script", language="python", source="print('42')")], connections)
+    source_url = "/api/workflows/workflow/scripts/normalize"
+
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "dashboard", raising=False)
+    assert client.put("/api/workflows", json=legacy).status_code == 200
+    assert client.put("/api/workflows", json=inline).status_code == 403
+    assert client.get(source_url).status_code == 403
+
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp")
+    monkeypatch.setattr(web_server.app.state, "bound_host", "127.0.0.1", raising=False)
+    response = client.get(source_url)
+    assert response.json() == {"language": "python", "source": "print('null')\n"}
+    assert client.get("/api/workflows/workflow/scripts/trigger").status_code == 404
+    original.unlink()
+    assert client.get(source_url).status_code == 404
+
+    saved = client.put("/api/workflows", json=inline)
+    assert saved.status_code == 200, saved.text
+    assert client.get(source_url).status_code == 404
+    submitted = client.post("/api/workflows/workflow/runs", json={"payload": {}})
+    assert submitted.status_code == 202, submitted.text
+    result = wait_for(store, submitted.json()["id"], lambda row: row["status"] == "completed")
+    assert result["nodes"]["normalize"]["output"] == 42
+    assert not list(scripts.glob(".workflow-*"))
+
+
+def test_editor_test_snapshots_unsaved_code_pins_outputs_and_stops_at_selected_step(monkeypatch):
+    from hermes_cli import web_server
+
+    client = TestClient(web_server.app, base_url="http://127.0.0.1")
+    client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+    store = Store(get_hermes_home())
+    route = "/api/workflows/workflow/test-runs"
+    saved = document([step("normalize", "script", language="python", source="print('42')")],
+                     [edge("trigger", "normalize")])
+    store.save(saved)
+    forbidden_code = {"language": "python", "source": "raise RuntimeError('This step should not run')"}
+    draft = document([
+        step("normalize", "script", **forbidden_code),
+        step("branch", "if", path="inputs.normalize.ready", op="eq", value=True),
+        step("chosen", "script", language="python", source=(
+            "import json, sys\n"
+            "print(json.dumps(json.load(sys.stdin)['outputs']['normalize']))\n")),
+        step("other", "script", **forbidden_code),
+        step("after", "script", **forbidden_code),
+        step("sibling", "script", **forbidden_code),
+    ], [edge("trigger", "sibling"), edge("trigger", "normalize"), edge("normalize", "branch"),
+        edge("branch", "chosen", "true"), edge("branch", "other", "false"), edge("chosen", "after")])
+    body = {"document": draft, "through": "chosen", "payload": {"job": "example"},
+            "pins": {"normalize": {"port": "out", "output": {"ready": True}}}}
+
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "dashboard", raising=False)
+    assert client.post(route, json=body).status_code == 403
+    saved_test = client.post(route, json={"through": "normalize"})
+    assert saved_test.status_code == 202
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp")
+    monkeypatch.setattr(web_server.app.state, "bound_host", "127.0.0.1", raising=False)
+    assert client.post(route, json={**body, "through": "missing"}).status_code == 422
+    assert client.post(route, json={**body, "pins": {"branch": {"port": "out", "output": None}}}).status_code == 422
+    submitted = client.post(route, json=body)
+    assert submitted.status_code == 202, submitted.text
+    result = wait_for(store, submitted.json()["id"], lambda row: row["status"] == "completed")
+    assert result["source"] == "test" and result["test"] == {"through": "chosen", "pins": body["pins"]}
+    assert result["definition"] == draft
+    assert result["nodes"]["normalize"]["pinned"] is True
+    assert result["nodes"]["branch"]["port"] == "true"
+    assert result["nodes"]["chosen"]["parents"] == ["branch"]
+    assert result["nodes"]["chosen"]["output"] == {"ready": True}
+    assert all(result["nodes"][node]["status"] == "excluded" for node in ("after", "other", "sibling"))
+    assert store.definition("workflow") == saved
+
+    unpinned = client.post(route, json={**body, "pins": {}})
+    failed = wait_for(store, unpinned.json()["id"], lambda row: row["status"] == "failed")
+    assert "This step should not run" in failed["nodes"]["normalize"]["error"]
+    completed_saved = wait_for(store, saved_test.json()["id"], lambda row: row["status"] == "completed")
+    assert completed_saved["nodes"]["normalize"]["output"] == 42
+
+
+def test_full_editor_test_can_mock_approval_and_a_wait_without_affecting_schedules(tmp_path):
+    store = Store(tmp_path)
+    graph = document([step("review", "approval", message="Review?"), step("wait", "wait", seconds=3600)],
+                     [edge("trigger", "review"), edge("review", "wait", "approved")])
+    store.save(graph)
+    pins = {"review": {"port": "approved", "output": None}, "wait": {"port": "out", "output": None}}
+    test_run = store.admit_test("workflow", None, {}, None, pins)
+    advance(tmp_path, test_run["id"])
+    result = store.read(test_run["id"])
+    assert result["status"] == "completed"
+    assert result["nodes"]["review"]["port"] == "approved"
+    assert result["nodes"]["wait"]["pinned"] is True
+    schedule, _ = store.admit("workflow", {}, "schedule")
+    advance(tmp_path, schedule["id"])
+    actual = store.read(schedule["id"])
+    assert actual["status"] == "waiting"
+    assert actual["nodes"]["review"]["status"] == "approval"
+    assert "wait" not in actual["nodes"]
+
+
+def test_schedule_node_applies_one_job_and_starts_its_own_branch():
+    """An updated schedule changes its job rather than redirecting a different entry."""
+    from cron.scheduler import run_job
+    from hermes_cli import web_server
+
+    client = TestClient(web_server.app, headers={web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN})
+    store = Store(get_hermes_home())
+    scheduled = step("daily", "schedule", schedule="0 9 * * *")
+    webhook = step("incoming", "webhook", route="jobs")
+    node = step("review", "approval", message="Review the intake?")
+    graph = document([scheduled, webhook, node], [edge("daily", "review")])
+    assert client.put("/api/workflows", json=graph).status_code == 200
+
+    url = "/api/workflows/workflow/schedule/daily"
+    assert client.get(url).json() is None
+    response = client.put(url)
+    assert response.status_code == 200, response.text
+    first = response.json()
+    assert client.put(url).json()["id"] == first["id"]
+    scheduled["config"]["schedule"] = "0 10 * * *"
+    assert client.put("/api/workflows", json=graph).status_code == 200
+    updated = client.put(url).json()
+    assert updated["id"] == first["id"]
+    assert updated["schedule_display"] == "0 10 * * *"
+
+    ok, _, output, failure = run_job(updated)
+    assert ok, failure
+    run_id = json.loads(output)["run_id"]
+    advance(get_hermes_home(), run_id)
+    run = store.read(run_id)
+    assert run["trigger"] == "daily"
+    assert run["nodes"]["daily"]["output"] is None
+    assert run["nodes"]["incoming"]["status"] == "skipped"
+    assert run["nodes"]["trigger"]["status"] == "skipped"
+    assert run["nodes"]["review"]["status"] == "approval"
+    legacy, _ = store.admit("workflow", None, "schedule")
+    assert legacy["trigger"] == "trigger"
