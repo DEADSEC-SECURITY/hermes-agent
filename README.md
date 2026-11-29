@@ -9,6 +9,7 @@ may arrive in a later upstream release.
 
 - [All upstream submissions](https://github.com/NousResearch/hermes-agent/pulls?q=is%3Apr+author%3ADEADSEC-SECURITY)
 - [Open upstream](https://github.com/NousResearch/hermes-agent/pulls?q=is%3Apr+author%3ADEADSEC-SECURITY+is%3Aopen)
+- [Approved and still open](https://github.com/NousResearch/hermes-agent/pulls?q=is%3Apr+author%3ADEADSEC-SECURITY+is%3Aopen+review%3Aapproved)
 - [Merged upstream](https://github.com/NousResearch/hermes-agent/pulls?q=is%3Apr+author%3ADEADSEC-SECURITY+is%3Amerged)
 - [Closed without merge](https://github.com/NousResearch/hermes-agent/pulls?q=is%3Apr+author%3ADEADSEC-SECURITY+is%3Aclosed+is%3Aunmerged)
 - [Pull requests targeting this fork](https://github.com/DEADSEC-SECURITY/hermes-agent/pulls?q=is%3Apr)
