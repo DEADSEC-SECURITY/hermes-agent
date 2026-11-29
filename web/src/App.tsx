@@ -43,6 +43,7 @@ import {
   Plug,
   Puzzle,
   Radio,
+  Workflow,
   RotateCw,
   Settings,
   Shield,
@@ -87,6 +88,7 @@ const SessionsPage = lazy(() => import("@/pages/SessionsPage"));
 const LogsPage = lazy(() => import("@/pages/LogsPage"));
 const AnalyticsPage = lazy(() => import("@/pages/AnalyticsPage"));
 const ModelsPage = lazy(() => import("@/pages/ModelsPage"));
+const WorkflowsPage = lazy(() => import("@/pages/WorkflowsPage"));
 const CronPage = lazy(() => import("@/pages/CronPage"));
 const ProfilesPage = lazy(() => import("@/pages/ProfilesPage"));
 const ProfileBuilderPage = lazy(() => import("@/pages/ProfileBuilderPage"));
@@ -105,7 +107,7 @@ import type { Translations } from "@/i18n/types";
 import { PluginPage, PluginSlot, usePlugins } from "@/plugins";
 import type { PluginManifest } from "@/plugins";
 import { useTheme } from "@/themes";
-import { isDashboardEmbeddedChatEnabled } from "@/lib/dashboard-flags";
+import { isDashboardEmbeddedChatEnabled, isDashboardWorkflowsEnabled } from "@/lib/dashboard-flags";
 import { latchChatActivation } from "@/lib/chat-activation";
 import { sharedGatewayProfiles, sharedGatewayRestartDescription } from "@/lib/shared-gateway";
 import { api } from "@/lib/api";
@@ -456,6 +458,7 @@ export default function App() {
     () => ({
       ...BUILTIN_ROUTES_CORE,
       ...(embeddedChat ? { "/chat": ChatRouteSink } : {}),
+      ...(isDashboardWorkflowsEnabled() ? { "/workflows": WorkflowsPage } : {}),
     }),
     [embeddedChat],
   );
@@ -469,10 +472,12 @@ export default function App() {
       : base.filter((n) => n.path !== "/analytics");
   }, [embeddedChat, showTokenAnalytics]);
 
-  const sidebarNav = useMemo(
-    () => partitionSidebarNav(builtinNav, manifests),
-    [builtinNav, manifests],
-  );
+  const sidebarNav = useMemo(() => {
+    const { coreItems, pluginItems } = partitionSidebarNav(builtinNav, manifests);
+    const automationItems = coreItems.filter((item) => item.path === "/cron" || item.path === "/webhooks");
+    if (isDashboardWorkflowsEnabled()) automationItems.unshift({ path: "/workflows", label: "Workflows", icon: Workflow });
+    return { coreItems: coreItems.filter((item) => !automationItems.includes(item)), pluginItems, automationItems };
+  }, [builtinNav, manifests]);
   const routes = useMemo(
     () => buildRoutes(builtinRoutes, manifests),
     [builtinRoutes, manifests],
@@ -671,7 +676,18 @@ export default function App() {
                 ))}
               </ul>
 
-              <SidebarPluginNav
+              <SidebarNavSection
+                heading="Automation"
+                headingId="hermes-sidebar-automation-heading"
+                closeMobile={closeMobile}
+                collapsed={isDesktopCollapsed}
+                items={sidebarNav.automationItems}
+                t={t}
+                tooltipWarmRef={tooltipWarmRef}
+              />
+              <SidebarNavSection
+                heading={t.app.pluginNavSection}
+                headingId="hermes-sidebar-plugin-nav-heading"
                 closeMobile={closeMobile}
                 collapsed={isDesktopCollapsed}
                 items={sidebarNav.pluginItems}
@@ -914,15 +930,17 @@ function SidebarNavLink({
   );
 }
 
-function SidebarPluginNav({
+function SidebarNavSection({
+  heading,
+  headingId,
   items,
   ...linkProps
-}: Omit<SidebarNavLinkProps, "item"> & { items: NavItem[] }) {
+}: Omit<SidebarNavLinkProps, "item"> & { items: NavItem[]; heading: string; headingId: string }) {
   if (items.length === 0) return null;
 
   return (
     <div
-      aria-labelledby="hermes-sidebar-plugin-nav-heading"
+      aria-labelledby={headingId}
       className="flex flex-col border-t border-current/10 pb-2"
       role="group"
     >
@@ -932,9 +950,9 @@ function SidebarPluginNav({
           "font-sans text-display text-xs tracking-[0.12em] text-text-tertiary",
           linkProps.collapsed && "lg:hidden",
         )}
-        id="hermes-sidebar-plugin-nav-heading"
+        id={headingId}
       >
-        {linkProps.t.app.pluginNavSection}
+        {heading}
       </span>
 
       <ul className="flex flex-col">

@@ -1,3 +1,5 @@
+import { Link } from "react-router";
+import { isDashboardWorkflowsEnabled } from "@/lib/dashboard-flags";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   type CronTriggerController,
@@ -1175,8 +1177,13 @@ export default function CronPage() {
                           : `${job.skills.length} skills`}
                       </Badge>
                     )}
-                    {mode !== "agent" && (
-                      <Badge tone="outline">{mode}</Badge>
+                    {job.workflow_target && isDashboardWorkflowsEnabled() ? (
+                      <Link className="text-xs text-primary underline underline-offset-2"
+                        to={"/workflows?" + new URLSearchParams({ workflow: job.workflow_target.id, profile })}>
+                        Workflow · {job.workflow_target.name}
+                      </Link>
+                    ) : (
+                      <Badge tone="outline">{mode === "no_agent" ? "Script" : mode === "script+agent" ? "Script → Agent" : "Agent"}</Badge>
                     )}
                     {modelDisplay && (
                       <Badge tone="outline" title={modelDisplay}>

@@ -6,6 +6,8 @@ export interface WebhookRoute {
   events: string[];
   deliver: string;
   deliver_only: boolean;
+  workflow?: string | null;
+  cron_job?: string | null;
   prompt: string;
   skills: string[];
   created_at: string | null;

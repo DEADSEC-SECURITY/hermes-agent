@@ -2312,6 +2312,7 @@ export interface CronJob {
   provider?: string | null;
   base_url?: string | null;
   no_agent?: boolean | null;
+  workflow_target?: { id: string; name: string; trigger?: string };
   context_from?: string[] | string | null;
   enabled_toolsets?: string[] | null;
   workdir?: string | null;

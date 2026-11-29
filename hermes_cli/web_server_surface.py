@@ -102,3 +102,10 @@ def route_on(field: str) -> Callable[[Request], None]:
 def private_launch(state: Any) -> bool:
     """Webapp on an unauthenticated bind: the launch link is the only way in."""
     return policy(state).launch_link and not getattr(state, "auth_required", False)
+
+
+def dashboard_workflows_enabled(state: Any) -> bool:
+    """Enable script authoring on an explicitly commissioned Dashboard only."""
+    import os
+
+    return surface(state) == "dashboard" and os.environ.get("HERMES_DASHBOARD_WORKFLOWS") == "1"

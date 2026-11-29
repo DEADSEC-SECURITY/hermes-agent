@@ -144,6 +144,8 @@ def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> d
         "events": list(route.get("events") or []),
         "deliver": route.get("deliver", "log"),
         "deliver_only": bool(route.get("deliver_only")),
+        "workflow": route.get("workflow"),
+        "cron_job": route.get("cron_job"),
         "prompt": route.get("prompt", ""),
         "script": route.get("script", ""),
         "skills": list(route.get("skills") or []),

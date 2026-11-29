@@ -1,3 +1,5 @@
+import { Link } from "react-router";
+import { isDashboardWorkflowsEnabled } from "@/lib/dashboard-flags";
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import {
   AlertTriangle,
@@ -594,9 +596,18 @@ export default function WebhooksPage() {
                     {sub.name}
                   </span>
                   <Badge tone="outline">{sub.deliver}</Badge>
-                  {sub.deliver_only && (
-                    <Badge tone="secondary">deliver only</Badge>
-                  )}
+                  {sub.workflow ? (
+                    isDashboardWorkflowsEnabled() ? (
+                      <Link className="text-xs text-primary underline underline-offset-2"
+                        to={"/workflows?" + new URLSearchParams({ workflow: sub.workflow })}>
+                        Workflow · {sub.workflow}
+                      </Link>
+                    ) : <Badge tone="secondary">Workflow · {sub.workflow}</Badge>
+                  ) : sub.cron_job ? (
+                    <Link className="text-xs text-primary underline underline-offset-2" to="/cron">
+                      Cron · {sub.cron_job}
+                    </Link>
+                  ) : <Badge tone="secondary">{sub.deliver_only ? "Deliver only" : "Agent"}</Badge>}
                   {!sub.enabled && <Badge tone="warning">disabled</Badge>}
                 </div>
 
