@@ -476,7 +476,10 @@ export default function App() {
     const { coreItems, pluginItems } = partitionSidebarNav(builtinNav, manifests);
     const automationItems = coreItems.filter((item) => item.path === "/cron" || item.path === "/webhooks");
     if (isDashboardWorkflowsEnabled()) automationItems.unshift({ path: "/workflows", label: "Workflows", icon: Workflow });
-    return { coreItems: coreItems.filter((item) => !automationItems.includes(item)), pluginItems, automationItems };
+    const otherItems = coreItems.filter((item) => !automationItems.includes(item));
+    const firstSettingsItem = otherItems.findIndex((item) => item.path === "/skills");
+    return { mainItems: otherItems.slice(0, firstSettingsItem), settingsItems: otherItems.slice(firstSettingsItem),
+      pluginItems, automationItems };
   }, [builtinNav, manifests]);
   const routes = useMemo(
     () => buildRoutes(builtinRoutes, manifests),
@@ -664,7 +667,7 @@ export default function App() {
               aria-label={t.app.navigation}
             >
               <ul className="flex flex-col">
-                {sidebarNav.coreItems.map((item) => (
+                {sidebarNav.mainItems.map((item) => (
                   <SidebarNavLink
                     closeMobile={closeMobile}
                     collapsed={isDesktopCollapsed}
@@ -685,6 +688,18 @@ export default function App() {
                 t={t}
                 tooltipWarmRef={tooltipWarmRef}
               />
+              <ul className="flex flex-col">
+                {sidebarNav.settingsItems.map((item) => (
+                  <SidebarNavLink
+                    closeMobile={closeMobile}
+                    collapsed={isDesktopCollapsed}
+                    item={item}
+                    key={item.path}
+                    t={t}
+                    tooltipWarmRef={tooltipWarmRef}
+                  />
+                ))}
+              </ul>
               <SidebarNavSection
                 heading={t.app.pluginNavSection}
                 headingId="hermes-sidebar-plugin-nav-heading"
