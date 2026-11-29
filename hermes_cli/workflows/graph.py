@@ -21,6 +21,41 @@ _ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
 MISSING = object()
 
 
+@dataclass(frozen=True)
+class WebhookBuffer:
+    """Settings for a route's opt-in fixed or sliding collection window."""
+
+    window_seconds: int
+    max_events: int
+    reset_on_event: bool
+    max_wait_seconds: int | None = None
+
+    @classmethod
+    def parse(cls, value: Any) -> "WebhookBuffer":
+        """Validate saved settings before they can affect webhook admission."""
+        required = {"window_seconds", "max_events", "reset_on_event"}
+        if not isinstance(value, dict) or not required <= value.keys() <= required | {"max_wait_seconds"}:
+            raise ValueError("Invalid webhook buffer settings")
+        window, count, reset = (value[key] for key in ("window_seconds", "max_events", "reset_on_event"))
+        if type(window) is not int or not 1 <= window <= 86400:
+            raise ValueError("Webhook buffer window must be 1–86400 seconds")
+        if type(count) is not int or not 1 <= count <= 1000:
+            raise ValueError("Webhook buffer limit must be 1–1000 events")
+        if type(reset) is not bool:
+            raise ValueError("Webhook buffer reset setting must be true or false")
+        maximum = value.get("max_wait_seconds")
+        if "max_wait_seconds" in value and (not reset or type(maximum) is not int or not window <= maximum <= 86400):
+            raise ValueError("Webhook buffer maximum wait must be between the window and 86400 seconds")
+        return cls(**value)
+
+    def deadline(self, opened: float, received: float) -> float:
+        """Compute the deadline without letting a steady stream postpone the batch indefinitely."""
+        if not self.reset_on_event:
+            return opened + self.window_seconds
+        maximum = self.max_wait_seconds or max(900, self.window_seconds)
+        return min(received + self.window_seconds, opened + maximum)
+
+
 def identifier(value: Any) -> str:
     """Return a validated ID that can also be used as a filename component."""
     if not isinstance(value, str) or not _ID.fullmatch(value):
@@ -157,7 +192,7 @@ def _ports(kind: str, config: dict) -> set[str]:
         "trigger": (set(), lambda: True),
         "schedule": ({"schedule"}, lambda: isinstance(config.get("schedule"), str)
                      and 0 < len(config["schedule"].strip()) <= 120),
-        "webhook": ({"route"}, lambda: bool(identifier(config.get("route")))),
+        "webhook": ({"route", "buffer"}, lambda: bool(identifier(config.get("route")))),
         "agent": ({"profile", "prompt"}, lambda: bool(identifier(config.get("profile")))
                   and isinstance(config.get("prompt"), str) and 0 < len(config["prompt"].strip()) <= 16000),
         "approval": ({"message"}, lambda: isinstance(config.get("message"), str)
@@ -165,6 +200,8 @@ def _ports(kind: str, config: dict) -> set[str]:
         "wait": ({"seconds"}, lambda: type(config.get("seconds")) is int and 1 <= config["seconds"] <= 604800),
     }
     fields, valid = validators[kind]
+    if kind == "webhook" and "buffer" in config:
+        WebhookBuffer.parse(config["buffer"])
     if kind == "agent":
         fields.update({"model", "provider"})
         if ("model" in config) != ("provider" in config) or any(

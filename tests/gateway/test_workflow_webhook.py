@@ -8,6 +8,7 @@ from hermes_cli.workflows.store import Store
 from hermes_constants import get_hermes_home
 from tests.gateway.test_webhook_adapter import _create_app, _github_signature, _make_adapter
 from tests.hermes_cli.test_workflows import document, edge, step
+from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.usefixtures("authority_cwd_in_tmp")
 
@@ -82,3 +83,40 @@ async def test_signed_route_starts_its_named_workflow_node():
     assert run["nodes"]["jobs_node"]["output"] == {"type": "application"}
     assert run["nodes"]["other_node"]["status"] == "skipped"
     assert run["nodes"]["join"]["parents"] == ["jobs_node"]
+
+
+@pytest.mark.asyncio
+async def test_signed_webhooks_release_one_workflow_run_per_buffer():
+    """The cap starts a script with all distinct events and rolls overflow to the next batch."""
+    store = Store(get_hermes_home())
+    store.save(document([
+        step("jobs_node", "webhook", route="jobs", buffer={"window_seconds": 300, "max_events": 2,
+                                                         "reset_on_event": False}),
+        step("process", "script", language="python", source=(
+            "import json, sys\n"
+            "print(json.dumps([event['n'] for event in json.load(sys.stdin)['payload']['events']]))\n"
+        )),
+    ], [edge("jobs_node", "process")]))
+    key = "workflow-buffer-test-key"
+    adapter = _make_adapter(routes={"jobs": {"secret": key, "signature": "github", "workflow": "workflow"}})
+
+    async with TestClient(TestServer(_create_app(adapter))) as client:
+        async def post(value, status):
+            body = f'{{"n":{value}}}'.encode()
+            headers = {"X-Hub-Signature-256": _github_signature(body, key)}
+            response = await client.post("/webhooks/jobs", data=body, headers=headers)
+            assert response.status == status, await response.text()
+            return await response.json()
+
+        run = (await post(1, 202))["run_id"]
+        assert store.read(run)["status"] == "buffering"
+        assert (await post(1, 200))["run_id"] == run
+        assert (await post(2, 202))["run_id"] == run
+        # A retry of even the non-opening delivery stays with the first run.
+        assert (await post(2, 200))["run_id"] == run
+        following = (await post(3, 202))["run_id"]
+        assert following != run
+        assert store.read(following)["payload"] == {"events": [{"n": 3}]}
+
+    await async_wait_until(lambda: store.read(run)["status"] == "completed", what="buffered workflow finished")
+    assert store.read(run)["nodes"]["process"]["output"] == [1, 2]

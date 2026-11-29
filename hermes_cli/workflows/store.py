@@ -9,9 +9,10 @@ import sqlite3
 import time
 import uuid
 
-from .graph import TRIGGERS, Graph, identifier, json_text, parse
+from .graph import MAX_PAYLOAD_BYTES, TRIGGERS, Graph, WebhookBuffer, identifier, json_text, parse
 
 _TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted"})
+_CHECKPOINT_BYTES = 100 * 1024 * 1024
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS definitions (id TEXT PRIMARY KEY, document TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runs (
@@ -20,6 +21,11 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_history ON runs (workflow, created DESC);
 CREATE INDEX IF NOT EXISTS runs_pending ON runs (status, wake);
+CREATE TABLE IF NOT EXISTS webhook_buffers (
+    workflow TEXT NOT NULL, source TEXT NOT NULL, run_id TEXT NOT NULL,
+    PRIMARY KEY (workflow, source)
+);
+CREATE TABLE IF NOT EXISTS webhook_receipts (id TEXT PRIMARY KEY, run_id TEXT NOT NULL);
 """
 
 
@@ -88,21 +94,23 @@ class Store:
         with self._db(write=True) as conn:
             if not conn.execute("DELETE FROM definitions WHERE id=?", (workflow,)).rowcount:
                 raise KeyError(workflow)
+            conn.execute("DELETE FROM webhook_buffers WHERE workflow=?", (workflow,))
 
     def admit(self, workflow: str, payload, source: str, delivery: str | None = None,
               *, trigger: str | None = None) -> tuple[dict, bool]:
         """Snapshot the definition and persist a queued run in one transaction.
 
         When delivery is provided, use its source and delivery key as the run
-        identity within this profile. Return (run, created) for new and repeated
-        deliveries.
+        identity within this profile. A buffered webhook joins an open run. The
+        returned boolean says whether the input is new, even if it joined a run.
         """
         identifier(workflow)
         json_text(payload)
         run_id = (hashlib.sha256(json_text([source, delivery]).encode()).hexdigest() if delivery
                   else uuid.uuid4().hex)
         with self._db(write=True) as conn:
-            found = conn.execute("SELECT state FROM runs WHERE id=?", (run_id,)).fetchone()
+            found = conn.execute("SELECT state FROM runs WHERE id=COALESCE("
+                                 "(SELECT run_id FROM webhook_receipts WHERE id=?), ?)", (run_id, run_id)).fetchone()
             if found is not None:
                 return json.loads(found[0]), False
             found = conn.execute("SELECT document FROM definitions WHERE id=?", (workflow,)).fetchone()
@@ -110,8 +118,53 @@ class Store:
                 raise KeyError(workflow)
             graph = parse(json.loads(found[0]))
             selected, nodes = self._entry(graph, source, trigger)
+            buffer = graph.steps[selected].get("config", {}).get("buffer")
+            if delivery and source.startswith("webhook:") and buffer is not None:
+                return self._buffer_webhook(conn, run_id, graph.document, source, payload,
+                                            WebhookBuffer.parse(buffer), selected, nodes), True
             return self._insert(conn, run_id, graph.document, payload, source,
                                 trigger=selected, nodes=nodes), True
+
+    def _buffer_webhook(self, conn, run_id, document, source, event, settings, trigger, nodes):
+        """Record a delivery and its batch in the admission transaction.
+
+        A saved graph change starts a fresh window. Older buffers retain their
+        snapshots and are released by the same recovery loop as any due run.
+        """
+        payload = {"events": [event]}
+        json_text(payload)
+        now = time.time()
+        existing = conn.execute(
+            "SELECT state FROM webhook_buffers JOIN runs ON runs.id=webhook_buffers.run_id "
+            "WHERE webhook_buffers.workflow=? AND source=? AND runs.status='buffering' AND wake>?",
+            (document["id"], source, now),
+        ).fetchone()
+        if existing is not None:
+            current = json.loads(existing[0])
+            same_snapshot = json_text(current["definition"]) == json_text(document)
+            if same_snapshot and self._append_webhook(conn, current, event, settings, now):
+                conn.execute("INSERT INTO webhook_receipts VALUES (?, ?)", (run_id, current["id"]))
+                return current
+        status = "queued" if settings.max_events == 1 else "buffering"
+        wake = settings.deadline(now, now) if status == "buffering" else None
+        run = self._insert(conn, run_id, document, payload, source, created=now, updated=now,
+                           trigger=trigger, nodes=nodes, status=status, wake=wake)
+        conn.execute("INSERT OR REPLACE INTO webhook_buffers VALUES (?, ?, ?)", (document["id"], source, run_id))
+        return run
+
+    def _append_webhook(self, conn, run, event, settings, now) -> bool:
+        """Append to an open batch or release it when the next event would exceed the payload limit."""
+        events = run["payload"]["events"]
+        events.append(event)
+        fits = len(json_text(run["payload"], 2 * MAX_PAYLOAD_BYTES)) <= MAX_PAYLOAD_BYTES
+        if not fits:
+            events.pop()
+        if not fits or len(events) >= settings.max_events:
+            run.update(status="queued", wake=None)
+        else:
+            run["wake"] = settings.deadline(run["created"], now)
+        self._write_run(conn, run, now)
+        return fits
 
     def admit_test(self, workflow: str, document: dict | None, payload, through: str | None, pins: dict,
                    *, trigger: str | None = None) -> dict:
@@ -147,13 +200,14 @@ class Store:
 
     @staticmethod
     def _insert(conn, run_id, document, payload, source, **fields):
-        """Create a queued run in the caller's transaction using the same checkpoint schema."""
+        """Create a run in the caller's transaction using the same checkpoint schema."""
         now = time.time()
         state = {"id": run_id, "workflow": document["id"], "definition": document,
                  "status": "queued", "source": source, "payload": payload, "nodes": {},
                  "created": now, "updated": now, "wake": None, "control": None, **fields}
         conn.execute("INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?)",
-                     (run_id, state["workflow"], "queued", None, now, json_text(state, 100 * 1024 * 1024)))
+                     (run_id, state["workflow"], state["status"], state["wake"], state["created"],
+                      json_text(state, _CHECKPOINT_BYTES)))
         return state
 
     def read(self, run_id: str) -> dict:
@@ -180,10 +234,15 @@ class Store:
         with self._db(write=True) as conn:
             state = self._read(conn, run_id)
             update(state)
-            state["updated"] = time.time()
-            conn.execute("UPDATE runs SET status=?, wake=?, state=? WHERE id=?",
-                         (state["status"], state["wake"], json_text(state, 100 * 1024 * 1024), run_id))
+            self._write_run(conn, state, time.time())
             return state
+
+    @staticmethod
+    def _write_run(conn, state, now):
+        """Update the checkpoint and its indexed fields in the same transaction."""
+        state["updated"] = now
+        conn.execute("UPDATE runs SET status=?, wake=?, state=? WHERE id=?",
+                     (state["status"], state["wake"], json_text(state, _CHECKPOINT_BYTES), state["id"]))
 
     def history(self, workflow: str) -> list:
         """Return the 50 newest run summaries for a workflow, including deleted definitions."""
@@ -197,7 +256,7 @@ class Store:
                         (workflow,))]
 
     def pending(self, *, recover_running=True) -> list[str]:
-        """List up to 100 queued runs, due waits, and optionally runs to reconcile.
+        """List up to 100 queued runs, due waits or buffers, and optionally runs to reconcile.
 
         Recovery includes running rows so it can detect lost workers after taking
         the per-run lock. A worker draining the queue can skip those rows.
@@ -207,7 +266,7 @@ class Store:
         with self._db() as conn:
             return [row[0] for row in conn.execute(
                 "SELECT id FROM runs WHERE status='queued' OR (status='running' AND ?) "
-                "OR (status='waiting' AND wake<=?) ORDER BY created LIMIT 100",
+                "OR (status IN ('waiting','buffering') AND wake<=?) ORDER BY created, id LIMIT 100",
                 (recover_running, time.time()))]
 
     def has_pending_work(self) -> bool:
@@ -219,7 +278,8 @@ class Store:
             return False
         with self._db() as conn:
             return conn.execute(
-                "SELECT 1 FROM runs WHERE status IN ('queued','running') OR (status='waiting' AND wake IS NOT NULL) LIMIT 1"
+                "SELECT 1 FROM runs WHERE status IN ('queued','running','buffering') "
+                "OR (status='waiting' AND wake IS NOT NULL) LIMIT 1"
             ).fetchone() is not None
 
     def request(self, run_id: str, action: str, step: str | None = None) -> dict:

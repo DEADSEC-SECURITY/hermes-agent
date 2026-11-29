@@ -4,11 +4,12 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
 
-from hermes_cli.workflows.graph import parse
+from hermes_cli.workflows.graph import MAX_PAYLOAD_BYTES, parse
 from hermes_cli.workflows.runner import advance, recover, start
 from hermes_cli.workflows.store import Conflict, Store
 from hermes_constants import get_hermes_home
@@ -36,6 +37,63 @@ def wait_for(store, run_id, predicate, timeout=12):
             return run
         time.sleep(0.05)
     pytest.fail(f"Run never reached the expected state: {store.read(run_id)}")
+
+
+@pytest.mark.parametrize(("reset", "arrivals", "deadline"), [
+    (False, [0, 2], 5),
+    (True, [0, 2], 7),
+    (True, [0, 2, 6, 9], 10),
+])
+def test_webhook_buffer_deadline_recovers_after_restart(tmp_path, monkeypatch, reset, arrivals, deadline):
+    """Fixed, idle and maximum deadlines are persisted, and retries cannot move them."""
+    clock = SimpleNamespace(now=100)
+    timer = SimpleNamespace(time=lambda: clock.now)
+    monkeypatch.setattr("hermes_cli.workflows.store.time", timer)
+    monkeypatch.setattr("hermes_cli.workflows.runner.time", timer)
+    monkeypatch.setattr("hermes_cli.workflows.runner.get_hermes_home", lambda: tmp_path)
+    buffer = {"window_seconds": 5, "max_events": 100, "reset_on_event": reset}
+    if reset:
+        buffer["max_wait_seconds"] = 10
+    store = Store(tmp_path)
+    store.save(document([step("jobs", "webhook", route="jobs", buffer=buffer)], []))
+
+    for index, elapsed in enumerate(arrivals):
+        clock.now = 100 + elapsed
+        run, admitted = store.admit("workflow", index, "webhook:jobs", f"id:{index}")
+        assert admitted and run["status"] == "buffering"
+
+    # A new reader can still see and advance the buffered window.
+    reopened = Store(tmp_path)
+    assert reopened.has_pending_work()
+    clock.now = 100 + deadline - 0.5
+    replay, admitted = reopened.admit("workflow", 0, "webhook:jobs", "id:0")
+    assert not admitted and replay["id"] == run["id"]
+    assert replay["wake"] == 100 + deadline
+    assert reopened.pending() == []
+    advance(tmp_path, run["id"])
+    assert reopened.read(run["id"])["status"] == "buffering"
+    clock.now = 100 + deadline
+    recover()
+    final = wait_for(reopened, run["id"], lambda state: state["status"] == "completed")
+    assert final["nodes"]["jobs"]["output"] == {"events": list(range(len(arrivals)))}
+
+
+def test_webhook_buffer_releases_before_exceeding_payload_limit(tmp_path):
+    """An individually valid event rolls over instead of inflating or losing the preceding batch."""
+    store = Store(tmp_path)
+    store.save(document([step("jobs", "webhook", route="jobs", buffer={
+        "window_seconds": 300, "max_events": 100, "reset_on_event": False,
+    })], []))
+    event = "x" * (MAX_PAYLOAD_BYTES // 2)
+    first, _ = store.admit("workflow", event, "webhook:jobs", "id:first")
+    second, _ = store.admit("workflow", event, "webhook:jobs", "id:second")
+    with pytest.raises(ValueError, match="exceeds the size limit"):
+        store.admit("workflow", "x" * (MAX_PAYLOAD_BYTES - 2), "webhook:jobs", "id:too-large")
+    assert first["id"] != second["id"]
+    assert store.pending() == [first["id"]]
+    advance(tmp_path, first["id"])
+    assert store.read(first["id"])["nodes"]["jobs"]["output"] == {"events": [event]}
+    assert store.read(second["id"])["payload"] == {"events": [event]}
 
 
 @pytest.mark.parametrize("inline", [False, True], ids=["file", "editor"])

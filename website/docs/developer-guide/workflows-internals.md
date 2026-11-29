@@ -32,12 +32,17 @@ even if the workflow belongs to a different profile.
 
 ## Run ownership and checkpoints
 
-1. `Store.admit()` writes the definition snapshot and a queued run together.
+1. `Store.admit()` writes the definition snapshot and run together.
    An authenticated webhook delivery key returns the prior run on retry.
    Manual runs and cron fires get fresh IDs. The run records the selected
    trigger and marks the other trigger roots skipped. A scheduled launcher
    binds a particular node ID and a signed webhook matches its gateway route
    name. Existing single-trigger definitions still accept their old sources.
+   An opt-in webhook buffer persists one `buffering` run per open route window.
+   The owner store links later delivery receipts to that same run in the append
+   transaction and queues it at the event or payload limit. The recovery loop
+   claims expired windows under the run lock. New graph revisions start a new
+   batch while old batches keep the definition and deadline they opened with.
 2. `runner.advance()` takes the run's cross-process file lock. The worker saves
    a node's running checkpoint before executing external work. Store writes
    use short transactions, so operator controls can update the run while the

@@ -114,11 +114,13 @@ def _execute(home, state, step, data, cancelled, checkpoint):
 
 
 def _claim(state):
-    """Reconcile a running checkpoint after taking the exclusive run lock.
+    """Close a due buffer or reconcile a running checkpoint under the exclusive run lock.
 
     An active node at this point belonged to a worker that released the lock
     without settling it. Preserve the uncertainty instead of replaying its work.
     """
+    if state["status"] == "buffering" and state["wake"] <= time.time():
+        state.update(status="queued", wake=None)
     if state["status"] != "running":
         return
     running = [row for row in state["nodes"].values() if row["status"] == "running"]
@@ -266,10 +268,10 @@ def start(home: Path, workflow: str, payload, source: str, delivery: str | None 
           *, trigger: str | None = None):
     """Admit a run and offer queued work to the local worker pool.
 
-    Return the durable run and whether this call created it. A delivery retry
-    returns the existing run, including when it has already finished.
+    Return the durable run and whether this call admitted new input. A delivery
+    retry returns the existing run, including when it has already finished.
     """
-    run, created = Store(home).admit(workflow, payload, source, delivery, trigger=trigger)
-    if created or run["status"] == "queued":
+    run, accepted = Store(home).admit(workflow, payload, source, delivery, trigger=trigger)
+    if run["status"] == "queued":
         dispatch(home, run["id"])
-    return run, created
+    return run, accepted

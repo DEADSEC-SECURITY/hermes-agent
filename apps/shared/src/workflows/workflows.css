@@ -192,6 +192,14 @@
 .workflows-page fieldset .workflows-path-field { margin-block-end: .5rem; }
 
 .workflows-panel { display: grid; min-width: 0; gap: .875rem; }
+.workflows-buffer-settings { display: grid; gap: .625rem; min-width: 0; }
+.workflows-buffer-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .625rem; }
+.workflows-page .workflows-buffer-settings label { margin: 0; }
+.workflows-page .workflows-toggle { display: flex; align-items: center; gap: .5rem; }
+.workflows-page .workflows-toggle input[type=checkbox] {
+  inline-size: 1rem; block-size: 1rem; min-block-size: 0; flex: none; margin: 0; padding: 0;
+  accent-color: var(--dt-primary-solid);
+}
 .workflows-actions.workflows-field-row { align-items: end; }
 .workflows-wiring label:first-child { flex: 0 1 8rem; }
 .workflows-target { flex: 1 1 11rem; }

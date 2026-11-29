@@ -813,6 +813,25 @@ generic V2 deliveries use the body for deduplication because their delivery IDs 
 unsigned. Use Standard Webhooks when successive events can have identical bodies.
 Configure your gateway to run continuously for unattended runs.
 
+### Buffer events in a webhook trigger
+
+Open the webhook node's settings and enable **Buffer incoming events**, then
+save the workflow. The defaults collect up to 100 events for five minutes from
+the first arrival. A full batch runs immediately and the next event starts a
+new batch. The workflow also starts a new batch if adding an event would exceed
+its 1 MiB payload limit. An event that cannot fit on its own is rejected.
+
+Enable **Reset window on each event** to measure the window from the last new
+event. **Maximum wait** limits the total time from the first event. Its default
+is 15 minutes or the window length, whichever is longer. Retries return the
+original run ID and do not add to or extend the batch. Each signed route on each
+profile has its own buffer. Run history shows the pending batch and its deadline.
+Accepted events survive a gateway restart. Cancelling a pending batch drops it.
+
+The webhook trigger outputs `{"events": [...]}` in admission order. In a Script
+step, read `payload.events`. Use that same shape in editor test data to run the
+graph immediately with sample events.
+
 ### Edit and review workflow runs
 
 Workflows open centered and fitted to the canvas. Drag empty space to pan, or

@@ -8,6 +8,36 @@ import { WorkflowPage } from './page'
 const { request } = vi.hoisted(() => ({ request: vi.fn() }))
 vi.mock('@/api/client', async importOriginal => ({ ...(await importOriginal<typeof import('@/api/client')>()), hermesApi: request }))
 
+it('persists an opt-in webhook buffer with an idle window and a maximum wait', async () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  let saved: Workflow | undefined
+  request.mockImplementation(async ({ path, method, body }) => {
+    if (path.split('?')[0] !== '/api/workflows') return []
+    if (method === 'PUT') saved = body
+    return method === 'PUT' ? saved : saved ? [saved] : []
+  })
+  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Webhook trigger step' }))
+    const enable = screen.getByRole('checkbox', { name: 'Buffer incoming events' })
+    expect((enable as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(enable)
+    expect((screen.getByLabelText('Window (seconds)') as HTMLInputElement).value).toBe('300')
+    expect((screen.getByLabelText('Maximum events') as HTMLInputElement).value).toBe('100')
+    fireEvent.change(screen.getByLabelText('Maximum events'), { target: { value: '20' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Reset window on each event' }))
+    fireEvent.change(screen.getByLabelText('Maximum wait (seconds)'), { target: { value: '600' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(saved?.scenario.steps.find(step => step.kind === 'webhook')?.config.buffer).toEqual({
+      window_seconds: 300, max_events: 20, reset_on_event: true, max_wait_seconds: 600
+    }))
+  } finally {
+    view.unmount()
+    query.clear()
+  }
+})
+
 it('tests an unsaved graph through the selected approval, then saves it', async () => {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   request.mockClear()
