@@ -26,6 +26,14 @@ export interface SwitchCase extends Predicate {
   id: string
 }
 
+/** Collect incoming deliveries before starting one workflow run. */
+export interface WebhookBufferConfig {
+  window_seconds: number
+  max_events: number
+  reset_on_event: boolean
+  max_wait_seconds?: number
+}
+
 export type StepConfig = Partial<Predicate & ScriptSource> & {
   title?: string
   file?: string
@@ -38,6 +46,7 @@ export type StepConfig = Partial<Predicate & ScriptSource> & {
   cases?: SwitchCase[]
   schedule?: string
   route?: string
+  buffer?: WebhookBufferConfig
 }
 
 export interface Position { x: number; y: number }
@@ -75,6 +84,7 @@ export interface Run extends RunSummary {
   source: string
   trigger?: string
   payload: unknown
+  wake?: number | null
   control?: string | null
   nodes: Record<string, RunNode>
   test?: { through: string | null; pins: TestPins }

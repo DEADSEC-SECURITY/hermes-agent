@@ -794,7 +794,7 @@ class WebhookAdapter(BasePlatformAdapter):
     async def _dispatch_workflow(self, workflow, route, payload, raw_body, headers):
         """Admit an authenticated and filtered event into the routed profile's workflow store.
 
-        Acknowledge only after the store commits the run or identifies a duplicate.
+        Acknowledge only after the store commits the run or buffered event, or identifies a duplicate.
         """
         from hermes_cli.workflows.runner import start
         from hermes_constants import get_hermes_home
@@ -805,8 +805,8 @@ class WebhookAdapter(BasePlatformAdapter):
             headers.get("svix-signature") or headers.get("webhook-signature")) else None
         delivery = "id:" + signed_id if signed_id else "body:" + hashlib.sha256(raw_body).hexdigest()
         try:
-            run, created = await asyncio.to_thread(start, get_hermes_home(), workflow, payload,
-                                                   f"webhook:{route}", delivery)
+            run, accepted = await asyncio.to_thread(start, get_hermes_home(), workflow, payload,
+                                                    f"webhook:{route}", delivery)
         except KeyError:
             return _json_error("Workflow not found", 404)
         except ValueError:
@@ -814,8 +814,8 @@ class WebhookAdapter(BasePlatformAdapter):
         except Exception:
             logger.exception("[webhook] Could not admit workflow %s", workflow)
             return _json_error("Admission unavailable; retry this delivery", 503)
-        return web.json_response({"run_id": run["id"], "status": "accepted" if created else "duplicate"},
-                                 status=202 if created else 200)
+        return web.json_response({"run_id": run["id"], "status": "accepted" if accepted else "duplicate"},
+                                 status=202 if accepted else 200)
 
     async def _dispatch_agent_run(self, request, route_config: dict, route_name: str, profile, payload: Any, prompt: str,
                             event_type: str, delivery_id: str, now: float) -> web.Response:

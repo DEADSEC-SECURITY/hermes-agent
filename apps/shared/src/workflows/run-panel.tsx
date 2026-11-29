@@ -46,6 +46,7 @@ export function RunPanel({ request, history, runId, run, runError, refresh,
   const { openSession } = useWorkflowHost()
   const [busy, setBusy] = useState(false)
   const trigger = run?.definition.scenario.steps.find(step => step.id === run.trigger)
+  const buffering = run?.status === 'buffering'
 
   /** Apply a control request and refresh both the selected run and its history row. */
   async function control(action: string, step?: string) {
@@ -74,16 +75,17 @@ export function RunPanel({ request, history, runId, run, runError, refresh,
     {runError && <p role="alert">{runError.message}</p>}
     {run && <>
       <div className="workflows-actions workflows-run-summary">
-        <strong>{run.status}</strong><small>{run.source} · {run.id.slice(0, 12)}</small>
+        <strong>{buffering ? 'Buffering events' : run.status}</strong><small>{run.source} · {run.id.slice(0, 12)}</small>
+        {buffering && run.wake != null && <small>Window closes at {new Date(run.wake * 1000).toLocaleTimeString()}</small>}
         {trigger && <small>From {stepTitle(trigger)}</small>}
         {run.test?.through && <small>Through {run.definition.scenario.steps.find(step => step.id === run.test?.through)?.config.title
           || run.test.through}</small>}
         <button type="button" onClick={() => loadTestData(run)}>Use as test data</button>
         {run.control && <small>{run.control} requested</small>}
         {!FINISHED.has(run.status) && <>
-          <button type="button" disabled={busy || Boolean(run.control)} onClick={() => void control(run.status === 'paused' ? 'resume' : 'pause')}>
+          {!buffering && <button type="button" disabled={busy || Boolean(run.control)} onClick={() => void control(run.status === 'paused' ? 'resume' : 'pause')}>
             {run.status === 'paused' ? 'Resume' : 'Pause'}
-          </button>
+          </button>}
           <button type="button" disabled={busy || run.control === 'cancel'} onClick={() => void control('cancel')}>Cancel</button>
         </>}
       </div>
