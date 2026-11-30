@@ -477,7 +477,8 @@ export default function App() {
     const automationItems = coreItems.filter((item) => item.path === "/cron" || item.path === "/webhooks");
     if (isDashboardWorkflowsEnabled()) automationItems.unshift({ path: "/workflows", label: "Workflows", icon: Workflow });
     const otherItems = coreItems.filter((item) => !automationItems.includes(item));
-    const firstSettingsItem = otherItems.findIndex((item) => item.path === "/skills");
+    const divider = otherItems.findIndex((item) => item.path === "/plugins");
+    const firstSettingsItem = divider < 0 ? otherItems.length : divider;
     return { mainItems: otherItems.slice(0, firstSettingsItem), settingsItems: otherItems.slice(firstSettingsItem),
       pluginItems, automationItems };
   }, [builtinNav, manifests]);
@@ -688,6 +689,8 @@ export default function App() {
                 t={t}
                 tooltipWarmRef={tooltipWarmRef}
               />
+              {sidebarNav.automationItems.length > 0 && sidebarNav.settingsItems.length > 0 &&
+                <div aria-hidden="true" className="border-t border-current/10 pt-2" />}
               <ul className="flex flex-col">
                 {sidebarNav.settingsItems.map((item) => (
                   <SidebarNavLink
