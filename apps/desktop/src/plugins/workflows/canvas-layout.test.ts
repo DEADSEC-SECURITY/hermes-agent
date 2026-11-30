@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 
-import { fitCamera, zoomCamera } from './canvas-camera'
+import { fitCamera, zoomCamera } from '@hermes/shared/workflows/canvas-camera'
 import { formatScenario, graphBounds, MAX_NODE_WIDTH, nodeHeight } from '@hermes/shared/workflows/canvas-layout'
 import type { Edge, Step, Workflow } from '@hermes/shared/workflows/model'
 
