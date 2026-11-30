@@ -534,3 +534,27 @@ def test_loop_rejects_item_branch_rejoining_done_directly():
     graph["scenario"]["edges"].append(edge("review", "summary", "approved"))
     with pytest.raises(ValueError, match="item branch"):
         parse(graph)
+
+
+def test_buffered_webhook_feeds_each_item_to_loop(tmp_path):
+    """Replay-safe buffering and serial item loops work together on the primary fork."""
+    store = Store(tmp_path)
+    graph = loop_document(step("process", "script", language="python", source=
+                               "import json,sys\nprint(json.dumps(json.load(sys.stdin)['outputs']['each']['item']))"))
+    graph["scenario"]["steps"][0] = step("trigger", "webhook", route="events", buffer={
+        "window_seconds": 300, "max_events": 2, "reset_on_event": True,
+    })
+    graph["scenario"]["steps"][1]["config"]["path"] = "payload.events"
+    store.save(graph)
+    first, _ = store.admit("workflow", {"number": 1}, "webhook:events", "first")
+    replay, created = store.admit("workflow", {"number": 1}, "webhook:events", "first")
+    second, _ = store.admit("workflow", {"number": 2}, "webhook:events", "second")
+    assert not created and first["id"] == replay["id"] == second["id"]
+    assert first["status"] == "buffering" and second["status"] == "queued"
+    advance(tmp_path, second["id"])
+    final = store.read(second["id"])
+    assert final["status"] == "completed"
+    assert final["nodes"]["summary"]["output"] == {"count": 2, "results": [
+        {"index": 0, "outputs": {"process": {"number": 1}}},
+        {"index": 1, "outputs": {"process": {"number": 2}}},
+    ]}
