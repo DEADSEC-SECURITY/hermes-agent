@@ -1,5 +1,5 @@
 Automated access verification — temporary smoke test.
 DO NOT MERGE. This file is a disposable CTO-profile GitHub access test artifact.
 Verification: cto-access-check-20261203T050054Z-ad45229a
-Stage: first commit.
+Stage: second commit; normal push updates the same disposable draft PR.
 No application code, workflow, dependency, or configuration is changed.
