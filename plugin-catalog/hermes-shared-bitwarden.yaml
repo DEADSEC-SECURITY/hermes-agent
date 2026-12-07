@@ -1,0 +1,22 @@
+name: hermes-shared-bitwarden
+title: Hermes Shared Bitwarden
+repo: https://github.com/DEADSEC-SECURITY/hermes-shared-bitwarden
+sha: "f8640e19508de5e9281be0b2d601576f7a163bd6"
+version: "0.3.0"
+description: Configure a dedicated Bitwarden Password Manager account for selected Hermes profiles and collections. The official Bitwarden CLI runs on the gateway with credentials from Hermes settings and connects to the configured HTTPS vault.
+maintainer: DEADSEC-SECURITY
+tier: community
+category: tools
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/DEADSEC-SECURITY/hermes-shared-bitwarden/blob/f8640e19508de5e9281be0b2d601576f7a163bd6/README.md
+platforms: [linux, macos]
+screenshots:
+  - https://raw.githubusercontent.com/DEADSEC-SECURITY/hermes-shared-bitwarden/f8640e19508de5e9281be0b2d601576f7a163bd6/docs/screenshots/web-vault-access.png
+  - https://raw.githubusercontent.com/DEADSEC-SECURITY/hermes-shared-bitwarden/f8640e19508de5e9281be0b2d601576f7a163bd6/docs/screenshots/desktop-vault-access.png
+known_issues:
+  - Install the official Bitwarden Password Manager CLI on the gateway before connecting an account.
+capabilities:
+  provides_tools: [shared_bitwarden]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
