@@ -39,6 +39,8 @@ export interface CodeEditorApi {
 
 interface CodeEditorProps {
   apiRef?: RefObject<CodeEditorApi | null>
+  /** Stable reference for a host command that edits the mounted CodeMirror buffer. */
+  editorRef?: RefObject<EditorView | null>
   ariaLabel?: string
   /** Leave focus with the caller when the editor opens or restores a buffer. */
   autoFocus?: boolean
@@ -179,6 +181,7 @@ const FRAMED_THEME = EditorView.theme({
 // light/dark mode is followed live without losing the cursor.
 export function CodeEditor({
   apiRef,
+  editorRef,
   ariaLabel,
   autoFocus = true,
   className,
@@ -293,6 +296,7 @@ export function CodeEditor({
 
     const view = new EditorView({ parent: host, state })
     viewRef.current = view
+    if (editorRef) editorRef.current = view
 
     if (apiRef) {
       apiRef.current = {
@@ -320,6 +324,7 @@ export function CodeEditor({
     return () => {
       view.destroy()
       viewRef.current = null
+      if (editorRef) editorRef.current = null
 
       if (apiRef) {
         apiRef.current = null
