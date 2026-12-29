@@ -1,0 +1,25 @@
+name: workspace-guard
+title: Workspace Guard for Google
+repo: https://github.com/DEADSEC-SECURITY/hermes-workspace-guard
+sha: 5a10c545408cbf9eeb946fe495b2cb45a3434a48
+version: "0.1.0"
+requires_hermes: ">=1.1.2"
+maintainer: DEADSEC-SECURITY
+tier: community
+category: tools
+description: "Read Gmail, Calendar, Contacts, Drive, Docs, Sheets, Slides, Tasks, Meet and optional Chat. Review each change with /gcheck in the originating Hermes chat. Uses your Google Desktop OAuth client via Hermes and stores pending proposals in profile-local SQLite."
+docs_url: https://github.com/DEADSEC-SECURITY/hermes-workspace-guard/blob/5a10c545408cbf9eeb946fe495b2cb45a3434a48/README.md
+known_issues:
+  - "Sign in from a terminal. Two account slots per profile, with separate optional Chat grants."
+  - "Use a trusted profile. Service settings restrict plugin operations, while the Google grant includes full Drive access."
+  - "Changes require a local chat or direct message with a Hermes picker. Offline tests use simulated Google responses."
+capabilities:
+  provides_tools:
+    - workspace_catalog
+    - workspace_propose
+    - workspace_read
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - WORKSPACE_GUARD_CLIENT_ID
+    - WORKSPACE_GUARD_CLIENT_SECRET
